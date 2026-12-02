@@ -24,28 +24,20 @@ struct ServerLink: Sendable {
     }
 
     @MainActor
-    func transmit(_ packets: AsyncStream<Data>, onConnected: () -> Void) async throws {
+    func transmit(_ queue: PacketQueue, onConnected: () -> Void) async throws {
         let config = URLSessionConfiguration.ephemeral
         config.waitsForConnectivity = true
         config.timeoutIntervalForRequest = 7
         config.timeoutIntervalForResource = 15
         let session = URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
-        let clock = ContinuousClock()
-        let packetDuration = Duration.milliseconds(40)
-        var sendAt = clock.now
         var connected = false
-        for await packet in packets {
-            let now = clock.now
-            if !connected || sendAt.advanced(by: packetDuration) < now {
-                // Give the capture queue a packet of headroom when starting or recovering from a gap.
-                sendAt = now.advanced(by: packetDuration)
-            }
-            try await clock.sleep(until: sendAt, tolerance: .zero)
+        for await _ in queue.ready {
             try Task.checkCancellation()
-            sendAt = sendAt.advanced(by: packetDuration)
+            let batch = queue.take()
+            if batch.isEmpty { continue }
             var request = request(method: "POST")
-            request.httpBody = packet
+            request.httpBody = batch
             do {
                 let (_, response) = try await session.data(for: request)
                 guard let status = (response as? HTTPURLResponse)?.statusCode else {

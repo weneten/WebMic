@@ -42,9 +42,10 @@ function stop(connection, message = "Bereit", state = "") {
 async function send(connection) {
   if (connection.request || current !== connection) return;
 
-  while (connection.pending && current === connection) {
-    const packet = connection.pending;
-    connection.pending = null;
+  while (connection.pending.length && current === connection) {
+    // Send everything that queued up during the previous request as one batch.
+    const packet = new Blob(connection.pending);
+    connection.pending = [];
     const controller = new AbortController();
     connection.request = controller;
     const deadline = setTimeout(() => controller.abort(), 2000);
@@ -78,6 +79,7 @@ async function send(connection) {
 
 async function start() {
   const connection = {
+    pending: [],
     headers: {
       "Content-Type": "application/octet-stream",
       "X-WebMic-Token": token,
@@ -121,7 +123,9 @@ async function start() {
     connection.recorder.port.onmessage = ({ data }) => {
       if (current !== connection) return;
       level.value = Math.min(1, data.peak * 2);
-      connection.pending = data.pcm;
+      connection.pending.push(data.pcm);
+      // 8 packets = 320 ms, the server's MAX_BODY_BYTES; drop older audio.
+      if (connection.pending.length > 8) connection.pending.shift();
       void send(connection);
     };
 

@@ -13,7 +13,7 @@ final class Microphone: ObservableObject {
 
     private var attempt: UUID?
     private var engine: AVAudioEngine?
-    private var continuation: AsyncStream<Data>.Continuation?
+    private var queue: PacketQueue?
     private var transmission: Task<Void, Never>?
     private var server: ServerLink?
     private var encoder: PCMEncoder?
@@ -54,13 +54,13 @@ final class Microphone: ObservableObject {
             encoder.filterEnabled.withLock { $0 = on }
 
             // One tap callback can deliver several 40 ms packets at once.
-            let (packets, continuation) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(12))
+            let queue = PacketQueue()
             input.installTap(onBus: 0, bufferSize: 960, format: nil) { buffer, _ in
-                encoder.encode(buffer, yield: continuation)
+                encoder.encode(buffer, into: queue)
             }
             self.engine = engine
             self.encoder = encoder
-            self.continuation = continuation
+            self.queue = queue
             self.server = server
             engine.prepare()
             try engine.start()
@@ -68,7 +68,7 @@ final class Microphone: ObservableObject {
             status = "Verbindung zum PC wird aufgebaut …"
             transmission = Task {
                 do {
-                    try await server.transmit(packets) { [weak self] in
+                    try await server.transmit(queue) { [weak self] in
                         guard self?.attempt == attempt else { return }
                         self?.status = "Verbunden · Mikrofon aktiv"
                     }
@@ -90,8 +90,8 @@ final class Microphone: ObservableObject {
             self.engine = nil
         }
         encoder = nil
-        continuation?.finish()
-        continuation = nil
+        queue?.finish()
+        queue = nil
         let previousTransmission = transmission
         previousTransmission?.cancel()
         transmission = nil
@@ -150,7 +150,7 @@ private final class PCMEncoder: @unchecked Sendable {
         packet.reserveCapacity(packetBytes)
     }
 
-    func encode(_ buffer: AVAudioPCMBuffer, yield continuation: AsyncStream<Data>.Continuation) {
+    func encode(_ buffer: AVAudioPCMBuffer, into queue: PacketQueue) {
         let capacity = AVAudioFrameCount(ceil(Double(buffer.frameLength) * output.sampleRate / buffer.format.sampleRate)) + 32
         if (converted?.frameCapacity ?? 0) < capacity {
             converted = AVAudioPCMBuffer(pcmFormat: output, frameCapacity: capacity)
@@ -175,11 +175,43 @@ private final class PCMEncoder: @unchecked Sendable {
             packet.append(contentsOf: bytes[offset..<end])
             offset = end
             if packet.count == packetBytes {
-                continuation.yield(packet)
+                queue.append(packet)
                 packet.removeAll(keepingCapacity: true)
             }
         }
     }
+}
+
+// Collects packets while a request is in flight, so a WiFi stall is sent as one catch-up batch
+// instead of piling up behind one-request-per-packet.
+final class PacketQueue: Sendable {
+    private static let maxBytes = 30_720 // 320 ms, the server's MAX_BODY_BYTES; older audio is dropped.
+    private let pending = OSAllocatedUnfairLock(initialState: Data())
+    private let signal: AsyncStream<Void>.Continuation
+    let ready: AsyncStream<Void>
+
+    init() {
+        let stream = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        ready = stream.stream
+        signal = stream.continuation
+    }
+
+    func append(_ packet: Data) {
+        pending.withLock { data in
+            data.append(packet)
+            if data.count > Self.maxBytes { data = data.suffix(Self.maxBytes) }
+        }
+        signal.yield()
+    }
+
+    func take() -> Data {
+        pending.withLock { data in
+            defer { data = Data() }
+            return data
+        }
+    }
+
+    func finish() { signal.finish() }
 }
 
 // Same voice filter as web/worklet.js: 120 Hz high-pass plus a noise gate, at 48 kHz.

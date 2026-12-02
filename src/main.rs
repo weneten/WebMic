@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use audio::{AudioBuffer, BATCH_BYTES, VirtualMic};
+use audio::{AudioBuffer, BATCH_BYTES, FRAME_BYTES, MAX_BODY_BYTES, VirtualMic};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, State};
@@ -108,7 +108,7 @@ fn router(app: App) -> Router {
         .route("/app.js", get(|| async { asset("text/javascript", include_str!("../web/app.js")) }))
         .route("/worklet.js", get(|| async { asset("text/javascript", include_str!("../web/worklet.js")) }))
         .route("/audio", post(receive_audio).delete(stop_audio))
-        .layer(DefaultBodyLimit::max(BATCH_BYTES))
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(axum::middleware::map_response(|mut response: axum::response::Response| async move {
             let headers = response.headers_mut();
             headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
@@ -145,7 +145,8 @@ async fn receive_audio(State(app): State<App>, headers: HeaderMap, body: Bytes) 
         Ok(session) => session,
         Err(status) => return status,
     };
-    if body.len() != BATCH_BYTES {
+    // Clients may send a backlog of several packets in one request.
+    if body.is_empty() || body.len() % FRAME_BYTES != 0 || body.len() > MAX_BODY_BYTES {
         return StatusCode::BAD_REQUEST;
     }
     if app.audio.lock().unwrap().push(session, body) {
@@ -247,7 +248,7 @@ mod tests {
                 ORIGIN,
                 "secret",
                 FIRST,
-                BATCH_BYTES + 1,
+                MAX_BODY_BYTES + FRAME_BYTES,
                 StatusCode::PAYLOAD_TOO_LARGE,
             ),
             (
@@ -255,7 +256,23 @@ mod tests {
                 ORIGIN,
                 "secret",
                 FIRST,
+                BATCH_BYTES + 1,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                Method::POST,
+                ORIGIN,
+                "secret",
+                FIRST,
                 BATCH_BYTES,
+                StatusCode::NO_CONTENT,
+            ),
+            (
+                Method::POST,
+                ORIGIN,
+                "secret",
+                FIRST,
+                MAX_BODY_BYTES,
                 StatusCode::NO_CONTENT,
             ),
             (

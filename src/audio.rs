@@ -8,12 +8,14 @@ use axum::body::Bytes;
 use tokio::io::AsyncWriteExt;
 use tokio::time::{MissedTickBehavior, interval};
 
-const FRAME_BYTES: usize = 1920; // 20 ms, PCM s16le, mono, 48 kHz
+pub const FRAME_BYTES: usize = 1920; // 20 ms, PCM s16le, mono, 48 kHz
 const SILENCE: [u8; FRAME_BYTES] = [0; FRAME_BYTES];
-const START_FRAMES: usize = 2;
-const MAX_FRAMES: usize = 8;
+// Prebuffer covers WiFi jitter and bursty iOS tap delivery.
+const START_FRAMES: usize = 5;
+const MAX_FRAMES: usize = 16;
 const LEASE: Duration = Duration::from_secs(2);
 pub const BATCH_BYTES: usize = FRAME_BYTES * 2;
+pub const MAX_BODY_BYTES: usize = FRAME_BYTES * MAX_FRAMES;
 
 #[derive(Default)]
 pub struct AudioBuffer {
@@ -125,7 +127,8 @@ impl VirtualMic {
         let mut stdin = child.stdin.take().context("Kein pw-cat-Eingang")?;
         let playback = async {
             let mut pace = interval(Duration::from_millis(20));
-            pace.set_missed_tick_behavior(MissedTickBehavior::Delay);
+            // Burst keeps exactly 50 frames/s after a late wakeup instead of drifting behind pw-cat.
+            pace.set_missed_tick_behavior(MissedTickBehavior::Burst);
             loop {
                 pace.tick().await;
                 let frame = buffer.lock().unwrap().next_frame();
