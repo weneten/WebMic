@@ -43,6 +43,7 @@ struct MicrophoneView: View {
 
                 Section {
                     Label(microphone.status, systemImage: microphone.isActive ? "mic.fill" : "mic.slash")
+                    Toggle("Stimmfilter (Hintergrundgeräusche dämpfen)", isOn: $microphone.filterEnabled)
                     if microphone.isActive {
                         Button("Mikrofon stoppen", role: .destructive) { microphone.stop() }
                     } else {
