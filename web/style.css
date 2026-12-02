@@ -28,6 +28,8 @@ section {
 #indicator[data-state="live"] { background: #80e4b6; box-shadow: 0 0 12px #80e47c66; }
 #indicator[data-state="error"] { background: #ff998a; }
 label { color: #b2bfc2; font-size: .9rem; margin-top: 8px; }
+.switch { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+.switch input { width: 20px; height: 20px; margin: 0; accent-color: #80e4b6; }
 meter { width: 100%; height: 16px; accent-color: #80e4b6; }
 meter::-webkit-meter-bar { background: #35474d; border: 0; }
 meter::-webkit-meter-optimum-value { background: #80e4b6; }

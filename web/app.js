@@ -3,8 +3,16 @@ const toggle = document.querySelector("#toggle");
 const status = document.querySelector("#status");
 const indicator = document.querySelector("#indicator");
 const level = document.querySelector("#level");
+const filter = document.querySelector("#filter");
 
 let current = null;
+
+function route(connection) {
+  if (!connection?.recorder) return;
+  connection.input.disconnect();
+  connection.input.connect(filter.checked ? connection.highpass : connection.recorder);
+  connection.recorder.port.postMessage({ gate: filter.checked });
+}
 
 function show(message, state = "") {
   status.textContent = message;
@@ -106,7 +114,10 @@ async function start() {
     connection.recorder = new AudioWorkletNode(connection.audio, "webmic-recorder");
     const silent = connection.audio.createGain();
     silent.gain.value = 0;
-    connection.input.connect(connection.recorder).connect(silent).connect(connection.audio.destination);
+    connection.highpass = new BiquadFilterNode(connection.audio, { type: "highpass", frequency: 120 });
+    connection.highpass.connect(connection.recorder);
+    connection.recorder.connect(silent).connect(connection.audio.destination);
+    route(connection);
     connection.recorder.port.onmessage = ({ data }) => {
       if (current !== connection) return;
       level.value = Math.min(1, data.peak * 2);
@@ -133,6 +144,7 @@ if (!/^[a-f0-9]{32}$/.test(token)) {
   toggle.disabled = true;
 } else {
   toggle.addEventListener("click", () => current ? stop(current) : void start());
+  filter.addEventListener("change", () => route(current));
   window.addEventListener("pagehide", () => {
     if (current) stop(current);
   });
